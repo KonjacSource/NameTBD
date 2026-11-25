@@ -1,5 +1,5 @@
 
-module Unification (unify, unifyCxt, unifyCxtTy, findType, getProjTy, ProjErr(..)) where
+module Unification (unify, unifySp, unifyCxt, unifySpCxt, unifyCxtTy, findType, getProjTy, ProjErr(..), UnifyMode(..)) where
 
 import Control.Exception
 import Data.IORef
@@ -134,7 +134,8 @@ tryU act = do
     writeIORef smcxt mscxt0
     pure False
 
-type UnifyConfig = (?unifyOrConv :: Bool, HasGlobal) -- True for unification, False for conversion
+data UnifyMode = UnifyMode | ConvMode deriving (Eq, Show)
+type UnifyConfig = (?unifyMode :: UnifyMode, HasGlobal) -- True for unification, False for conversion
 
 unifySp :: UnifyConfig => Cxt -> Spine -> Spine -> VTy -> IO ()
 unifySp cxt sp sp' = go cxt (reverse sp) (reverse sp') where 
@@ -157,17 +158,20 @@ unifySort cxt s1 s2 = case (force s1, force s2) of
   (SType, SProp) -> throwIO UnifyError
   (SProp, SType) -> throwIO UnifyError
 
-  (SMeta m, s2) | ?unifyOrConv -> modifyIORef' smcxt $ IM.insert (unSMetaVar m) (SSolved s2)
-  (s1, SMeta m) | ?unifyOrConv -> modifyIORef' smcxt $ IM.insert (unSMetaVar m) (SSolved s1)
+  (SMeta m, s2) | ?unifyMode == UnifyMode -> modifyIORef' smcxt $ IM.insert (unSMetaVar m) (SSolved s2)
+  (s1, SMeta m) | ?unifyMode == UnifyMode -> modifyIORef' smcxt $ IM.insert (unSMetaVar m) (SSolved s1)
+  -- A patch before we have actual univ poly
+  (SType, IMax s1 s2) -> unifySort cxt s2 SType
+  (IMax s1 s2, SType) -> unifySort cxt s2 SType
   (s1, s2) -> error $ "TODO: " ++ show s1 ++ " ~ " ++ show s2
 
 -- unify :: Defs -> Env -> Lvl -> VTy -> Val -> Val -> IO ()
 unify :: UnifyConfig => Cxt -> Val -> Val -> VType -> IO ()
 unify cxt@Cxt{..} t u ty = do 
   case force (getVSort ty) of 
-    SProp -> case (?unifyOrConv, force t, force u) of 
-      (True, VFlex m sp, _) -> void $ trySolve lvl m sp u
-      (True, _, VFlex m sp) -> void $ trySolve lvl m sp t
+    SProp -> case (?unifyMode, force t, force u) of 
+      (UnifyMode, VFlex m sp, _) -> void $ trySolve lvl m sp u
+      (UnifyMode, _, VFlex m sp) -> void $ trySolve lvl m sp t
       _ -> pure ()
     s -> unifyRelevant t u (unVEl ty) s -- Or, we can throw an error
 
@@ -191,8 +195,8 @@ unify cxt@Cxt{..} t u ty = do
           unifyTy (bind cxt x a) (VEl (b $$ VVar lvl) bsort) (VEl (b' $$ VVar lvl) b'sort)
       (VRigid x sp, VRigid x' sp'  , _) | x == x' -> unifySp cxt sp sp' (unVEl $ findType cxt x)
       -- (VFlex m sp , VFlex m' sp'   ) | m == m' -> unifySp env l sp sp' -- we need typed meta to support this
-      (VFlex m sp  , u'             , _) | ?unifyOrConv -> solve lvl m sp u_wkfc
-      (t           , VFlex m' sp'   , _) | ?unifyOrConv -> solve lvl m' sp' t_wkfc
+      (VFlex m sp  , u'             , _) | ?unifyMode == UnifyMode -> solve lvl m sp u_wkfc
+      (t           , VFlex m' sp'   , _) | ?unifyMode == UnifyMode -> solve lvl m' sp' t_wkfc
       (VFunc f sp  , VFunc f' sp'   , _) -> unifyFn (f, sp) (f', sp')
       (VHold f sp _, VHold f' sp' _ , _) -> unifyFn (f, sp) (f', sp')
       (VFunc f sp  , VHold f' sp'  _, _) -> unifyFn (f, sp) (f', sp') 
@@ -277,12 +281,18 @@ unify cxt@Cxt{..} t u ty = do
 -- |       so we need bool arg in unify to control this
 conv :: HasGlobal => Cxt -> VTy -> VTy-> IO Bool
 conv cxt t u = do
-  let ?unifyOrConv = False 
+  let ?unifyMode = ConvMode
   (unify cxt t u (VEl VType SType) >> pure True) 
     `catch` \UnifyError -> pure False
     
 unifyCxt :: UnifyConfig => Cxt -> Val -> Val -> VType -> IO ()
 unifyCxt = unify
+
+unifySpCxt :: HasGlobal => Cxt -> Spine -> Spine -> VTy -> IO ()
+unifySpCxt cxt sp sp' ty = do
+  let ?unifyMode = UnifyMode
+  unifySp cxt sp sp' ty
+
 
 unifyCxtTy :: UnifyConfig => Cxt -> VType -> VType -> IO ()
 unifyCxtTy = unifyTy

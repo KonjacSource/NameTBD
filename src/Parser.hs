@@ -125,6 +125,12 @@ pPiBinder =
                        <*> ((char ':' *> pTm) <|> pure Hole))
   <|> parens ((,,Expl) <$> some pBind
                        <*> (char ':' *> pTm))
+
+pTelescope :: Parser RTelescope
+pTelescope = do
+  tel <- many pPiBinder
+  pure $ concatMap (\(xs, a, i) -> map (\x -> (x, i, a)) xs) tel
+
 pPi :: Parser Tm
 pPi = do
   dom <- some pPiBinder
@@ -324,10 +330,11 @@ pData = do
     Nothing -> pure False 
     Just _  -> pure True
   name <- pKeyword "data" >> pIdent 
+  param <- pTelescope
   ty <- optional (char ':' >> pTm) 
   optional (pKeyword "where")
   cls <- many pConstructor
-  pure $ RDataDef name (maybe U id ty) cls isqit
+  pure $ RDataDef name param (maybe U id ty) cls isqit
 
 pConstructor :: Parser (Name, Tm)
 pConstructor = do 
@@ -373,7 +380,7 @@ pMutualBlock = do
   pKeyword "end"
   pure $ RMutalBlock sigs bodys
 
-pMutualSig :: Parser (SourcePos, Header)
+pMutualSig :: Parser (SourcePos, RHeader)
 pMutualSig = do 
   spos <- getSourcePos
   header <- choice
@@ -381,15 +388,16 @@ pMutualSig = do
                 pKeyword "def" 
                 name <- pIdent
                 ty <- char ':' >> pTm
-                pure $ FunHeader name ty
+                pure $ RFunHeader name ty
             , do 
                 isqit <- optional (pKeyword "quotient") >>= \case 
                   Nothing -> pure False 
                   Just _  -> pure True
                 pKeyword "data" 
                 name <- pIdent
+                param <- pTelescope
                 ty <- char ':' >> pTm
-                pure $ DataHeader name isqit ty
+                pure $ RDataHeader name isqit param ty
             ]
   pure (spos, header)
 

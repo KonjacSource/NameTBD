@@ -31,12 +31,13 @@ data FuncDef = FuncDef
   } 
 
 data DataDef = DataDef
-  { dataName :: Name 
-  , dataIx   :: Telescope
-  , dataCons :: [(Name, Telescope, TSpine)]
+  { dataName  :: Name 
+  , dataParam :: Telescope
+  , dataIx    :: Telescope
+  , dataCons  :: [(Name, Telescope, TSpine)]
   -- ^ List of (Name of constructor, Arguments list, The returning indexes), 
   -- Note that the returning indexes is under the context of the arguments list. 
-  , isQIT    :: Bool
+  , isQIT     :: Bool
   }
 
 instance Show ConsDef where 
@@ -52,7 +53,7 @@ instance Show DataDef where
   show = dataName
 
 lookupCons :: DataDef -> Name -> Maybe (Telescope, TSpine)
-lookupCons (DataDef d _ cons _) c = go cons where 
+lookupCons (DataDef d _ _ cons _) c = go cons where 
   go [] = Nothing
   go ((c', ts, ix):rest) 
     | c' == c = pure (ts, ix)
@@ -61,15 +62,37 @@ lookupCons (DataDef d _ cons _) c = go cons where
 -- We only have inductive types, not propositions, so it is always a type.
 -- TODO: Universe level
 getConsType :: DataDef -> Telescope -> TSpine -> Ty
-getConsType d [] ix = applySp (Call $ dataName d) ix
-getConsType d ((x, i, t):ts) ix = Pi x i t $ mkType $ getConsType d ts ix 
+getConsType d ts ix = 
+  mkPiType (map (\(x, i, t) -> (x, Impl, t)) $ dataParam d) $ 
+  mkPiType ts $
+  applySp (paramAppliedData d ts) ix 
 
 getPathConType :: DataDef -> Telescope -> TSpine -> Tm -> Tm -> Ty
-getPathConType d [] ix lhs rhs = applySp (Prim Oeq) [(applySp (Call $ dataName d) ix, Impl), (lhs, Expl), (rhs, Expl)]
-getPathConType d ((x, i, t):ts) ix lhs rhs = Pi x i t $ mkProp $ getPathConType d ts ix lhs rhs
+getPathConType d ts ix lhs rhs = 
+  mkPiProp (map (\(x, i, t) -> (x, Impl, t)) $ dataParam d) $ 
+  mkPiProp ts $   
+  applySp (Prim Oeq) [(applySp (paramAppliedData d ts) ix, Impl), (lhs, Expl), (rhs, Expl)] 
+
+-- wrapPram (data D {Θ} : ...) Δ   ==>  Θ, Δ ⊢ D (dom Θ)
+paramAppliedData :: DataDef -> Telescope -> Ty
+paramAppliedData d ts = go' (dataParam d) [] 0 where 
+  go []              n l = applySp (Call $ dataName d) (mkParam n l)
+  go ((x, i, t):ts)  n l = go ts n (l + 1)
+  go' []             n l = go ts n l
+  go' ((x, i, t):ps) n l = go' ps (n ++ [i]) (l + 1)
+  mkParam []    l = []
+  mkParam (i:n) l = (Var (l - 1), i) : mkParam n (l - 1)
+
+mkPiType :: Telescope -> Ty -> Ty
+mkPiType []             b = b
+mkPiType ((x, i, t):ts) b = Pi x i t . mkType $ mkPiType ts b
+
+mkPiProp :: Telescope -> Ty -> Ty
+mkPiProp []             b = b 
+mkPiProp ((x, i, t):ts) b = Pi x i t . mkProp $ mkPiProp ts b
 
 dataType :: DataDef -> Ty 
-dataType d = go (dataIx d) where 
+dataType d = go (dataParam d ++ dataIx d) where 
   go [] = Type 
   go ((x,i,t):ts) = Pi x i t (mkType $ go ts)
 
@@ -92,10 +115,9 @@ data RFuncDef = RFuncDef
   , funcClausesR :: [R.RClause]
   }
 
-type RTelescope = [(Name, Icit, R.Tm)]
-
 data RDataDef = RDataDef
   { dataNameR :: Name
+  , dataParamR :: R.RTelescope
   , dataIxR :: R.Tm
   , dataConsR :: [(Name, R.Tm)]
   , isQITR :: Bool 
@@ -115,15 +137,15 @@ data RApdClause = RApdClause
   , apdRhsR  :: R.Tm        -- ^ rhs
   }
 
-data Header 
-  = FunHeader Name R.Tm 
-  | DataHeader Name Bool R.Tm -- true for qit
+data RHeader 
+  = RFunHeader Name R.Tm 
+  | RDataHeader Name Bool R.RTelescope R.Tm -- true for qit
   deriving Show 
 
 data Body = FunBody Name [R.RClause] | DataBody Name [(Name, R.Tm)]
 
 data RMutalBlock = RMutalBlock
-  { mutualSig  :: [(SourcePos, Header)]
+  { mutualSig  :: [(SourcePos, RHeader)]
   , mutualBody :: [(SourcePos, Body)]
   }
 

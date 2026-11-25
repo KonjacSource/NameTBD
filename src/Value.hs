@@ -55,7 +55,7 @@ pattern VType = VSort SType
 pattern VProp :: Val
 pattern VProp = VSort SProp
 
--- eqName : eqTel -> eqLhs =_{eqData eqIx} eqRhs
+-- eqName : eqTel -> eqLhs =_{eqData dataPram eqIx} eqRhs
 data EqCons = EqCons 
   { eqData :: DataDef 
   , eqName :: Name
@@ -69,13 +69,8 @@ eqCons2Defs :: EqCons -> EqConsDef
 eqCons2Defs EqCons{..} = EqConsDef 
   { eqNameDef = eqName
   , eqDataDef = eqData
-  , eqTypeDef = goPi eqTel $ mkEq eqLhs eqRhs eqIx
-  } where 
-    goPi :: Telescope -> Tm -> Tm
-    goPi [] t = t
-    goPi ((x, i, a):rest) t = Pi x i a (mkProp (goPi rest t))
-    mkEq :: Tm -> Tm -> TSpine -> Tm 
-    mkEq lhs rhs sp = applySp (Prim Oeq) [(applySp (Call (dataName eqData)) sp, Impl), (lhs, Expl), (rhs, Expl)]
+  , eqTypeDef = getPathConType eqData eqTel eqIx eqLhs eqRhs
+  }
 
 instance SortOf VType where
   sortOf (VEl _ s) = s

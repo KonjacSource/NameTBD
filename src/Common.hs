@@ -37,6 +37,9 @@ pattern (:>) :: [a] -> a -> [a]
 pattern xs :> x <- x:xs where (:>) xs ~x = x:xs
 {-# complete (:>), [] #-}
 
+(<:) :: a -> [a] -> [a]
+x <: xs = xs ++ [x]
+
 -- Throwable Maybe 
 -------------------
 

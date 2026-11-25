@@ -14,7 +14,7 @@ import Evaluation
 
 -- | One step of Oeq computation. Nothing if it does not reduce (yet).
 -- Oeq is not reduced during evaluation, but in `force`, so that the unreduced form is kept
--- for unification (e.g. `Oeq {U} ?A ?B =?= Oeq {U} (sig ..) (sig ..)`), and a stuck Oeq is
+-- for unification (e.g. `Oeq {U} ?A ?B ?= Oeq {U} (sig ..) (sig ..)`), and a stuck Oeq is
 -- re-computed once the blocking metas are solved.
 reduceOeq :: HasGlobal => Spine -> Maybe Val
 reduceOeq ([]:>(a, Impl):>(t, Expl):>(u, Expl)) = case (force a, force t, force u) of

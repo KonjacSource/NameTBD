@@ -192,6 +192,11 @@ instance Eval Tm Val where
     MkSig ts            -> VMkSig (map (second (eval env)) ts)
     Proj t x            -> vProj (eval env t) x
 
+instance Eval TSpine Spine where 
+  eval env = \case
+    []           -> []
+    (t, i):sp ->(eval env t, i) <: eval env sp
+
 instance Eval Type VType where 
   eval env (El t s) = VEl (eval env t) s
 

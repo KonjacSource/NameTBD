@@ -19,12 +19,13 @@ import Errors
 import Control.Exception
 import Control.Monad (forM, when, unless, join, forM_)
 import GHC.Stack (HasCallStack)
-import Pretty (displayMetas, showDefs)
+import Pretty
 import Data.IORef (readIORef)
 import Metacontext
 import Debug.Trace (trace)
 import GHC.IO (unsafePerformIO)
 import Data.Bifunctor
+import qualified Unification as U
 
 checkFunc1 :: HasGlobal => Cxt -> RFuncDef -> IO FuncDef
 checkFunc1 ctx (RFuncDef func_name func_typ cls) = do
@@ -54,7 +55,7 @@ checkFunc ctx rfun = do
   pure fun
 
 unfoldPi :: Tm -> (Telescope, Tm)
-unfoldPi (Pi x i t b) = first ((:) (x, i, t)) (unfoldPi $ unEl b)
+unfoldPi (Pi x i t b) = first ((x, i, t) :) (unfoldPi $ unEl b)
 unfoldPi b = ([], b)
 
 
@@ -63,14 +64,27 @@ unfoldPi b = ([], b)
 insertData :: Defs -> DataDef -> Defs
 insertData defs dat = M.insert (dataName dat) (DefData dat) defs
 
-checkData :: SourcePos -> Defs -> QITInfo -> RDataDef -> IO (Defs, QITInfo)
+checkTelesope :: HasGlobal => SourcePos -> R.RTelescope -> IO (Telescope, Cxt)
+checkTelesope s = go (emptyCxt s) where
+  go cxt = \case 
+    [] -> pure ([], cxt)
+    (x, i, t) : rest -> do
+      t' <- E.inferSort cxt t
+      let tv = evalCxt cxt t'
+      let cxt' = bind cxt x tv
+      (rest', cxt'') <- go cxt' rest
+      pure ((x, i, t') : rest', cxt'')
+
+checkData :: HasCallStack => SourcePos -> Defs -> QITInfo -> RDataDef -> IO (Defs, QITInfo, Cxt, Spine)
 checkData s defs qiti rdat = withGlobal defs qiti $ do
-    ix_ty <- withGlobal defs qiti (E.check (emptyCxt s) (dataIxR rdat) (VEl VType SType)) >>= checkIx . nf []
+    (tel, cxt) <- checkTelesope s (dataParamR rdat)
+    ix_ty <- withGlobal defs qiti (E.check cxt (dataIxR rdat) (VEl VType SType)) >>= checkIx . nf (env cxt)
     -- (snd -> ix_ty) <- checkTelescope  ()
-    let dat_head = DataDef (dataNameR rdat) ix_ty [] (isQITR rdat)
+    let dat_head = DataDef (dataNameR rdat) tel ix_ty [] (isQITR rdat)
     let defs' = insertData defs dat_head
-    -- (res_defs, res_qiti) <- checkConss s (defs', qiti) dat_head (dataConsR rdat)
-    checkConss s defs' qiti dat_head (dataConsR rdat)
+    let param = reverse $ zipWith (\x (_, i, t) -> (VVar (Lvl x), i)) [0 .. length tel - 1] tel
+    (res_defs, res_qiti) <- checkConss cxt param defs' qiti dat_head (dataConsR rdat)
+    pure (res_defs, res_qiti, cxt, param)
   where
     checkIx :: Tm -> IO Telescope
     checkIx tm = case unfoldPi tm of
@@ -78,36 +92,52 @@ checkData s defs qiti rdat = withGlobal defs qiti $ do
       _ -> throwIO $ DefError (emptyCxt s) $ DataMustInU (dataNameR rdat)
 
 -- There might be path constructors in the list
-checkConss :: SourcePos -> Defs -> QITInfo -> DataDef -> [(Name, R.Tm)] -> IO (Defs, QITInfo)
-checkConss s defs qiti dat = \case
+checkConss :: Cxt -> Spine -> Defs -> QITInfo -> DataDef -> [(Name, R.Tm)] -> IO (Defs, QITInfo)
+checkConss cxt param defs qiti dat = \case
   [] -> pure (defs, qiti)
   (c, t) : rest -> withGlobal defs qiti $ do
-    t' <- nf [] <$> E.inferSort (emptyCxt s) t
-    cons <- checkCons s defs dat (c, unEl t')
+    t' <- nf (env cxt) <$> E.inferSort cxt t
+    cons <- checkCons cxt param defs qiti dat (c, unEl t')
     case cons of
       Left (c, ts, ix) -> do
         let dat' = dat {dataCons = dataCons dat ++ [(c, ts, ix)]}
-        checkConss s (insertCons (insertData defs dat') (getConstructors dat')) qiti dat' rest
+        checkConss cxt param (insertCons (insertData defs dat') (getConstructors dat')) qiti dat' rest
       Right eqcons -> do
-        let qiti' = insertEqCon eqcons qiti
-        let defs' = insertEqCons eqcons defs
-        checkConss s defs' qiti' dat rest
+        let qiti' = insertEqConQ eqcons qiti
+        let defs' = insertEqConD eqcons defs
+        checkConss cxt param defs' qiti' dat rest
 
-checkCons :: SourcePos -> Defs -> DataDef -> (Name, Tm) -> IO (Either (Name, Telescope, TSpine) EqCons)
-checkCons s defs dat (c, ty) = do
+checkCons :: Cxt -> Spine -> Defs -> QITInfo -> DataDef -> (Name, Tm) -> IO (Either (Name, Telescope, TSpine) EqCons)
+checkCons cxt param defs qitInfo dat (c, ty) = do
   case go ty of
-    Nothing -> throwIO $ DefError (emptyCxt s) $ ConstructorMustReturnData c
+    Nothing -> throwIO $ DefError cxt $ ConstructorMustReturnData c
     Just (ispath, ts, args)
-      | not ispath -> pure $ Left (c, ts, args) -- here args is indexes 
+      | not ispath -> do
+        -- here args are param and indexes
+        checkParam ts args
+        pure $ Left (c, ts, drop (length param) args)
       | ispath && isQIT dat -> do
-          let [(a, Impl), (lhs, Expl), (rhs, Expl)] = args -- lhs =_{a} rhs
-          case goApp a of
-            Just (ispath', ix)
-              | not ispath' -> pure $ Right $ EqCons dat c ts lhs rhs ix
-              | otherwise -> throwIO $ DefError (emptyCxt s) $ HigherDimensionalDataNotSupported (dataName dat) c
-            Nothing -> throwIO $ DefError (emptyCxt s) $ ConstructorMustReturnData c
-      | otherwise -> throwIO $ DefError (emptyCxt s) $ NonQITCan'tHaveEqCons (dataName dat) c
+        let [(a, Impl), (lhs, Expl), (rhs, Expl)] = args -- lhs =_{a} rhs
+        case goApp a of
+          Just (ispath', ix)
+            | not ispath' -> do
+              -- here ix are param and indexes
+              checkParam ts ix
+              pure $ Right $ EqCons dat c ts lhs rhs (drop (length param) ix)
+            | otherwise   -> throwIO $ DefError cxt $ HigherDimensionalDataNotSupported (dataName dat) c
+          Nothing -> throwIO $ DefError cxt $ ConstructorMustReturnData c
+      | otherwise -> throwIO $ DefError cxt $ NonQITCan'tHaveEqCons (dataName dat) c
   where
+    -- Θ, Δ ⊢ args, check that the first |Θ| arguments are exactly the parameters Θ
+    checkParam :: Telescope -> TSpine -> IO ()
+    checkParam ts args = do
+      let ?defs    = defs
+      let ?qitInfo = qitInfo
+      let cxt'     = foldl (\cx (x, _, t) -> bind cx x (evalCxt cx t)) cxt ts
+      let sp       = eval (env cxt') $ take (length param) args
+      let data_ty  = evalCxt cxt' $ dataType dat
+      U.unifySpCxt cxt' param sp data_ty
+
     go :: Tm -> Maybe (Bool, Telescope, TSpine)
     go tm = do
       let (ts, r) = unfoldPi tm
@@ -125,9 +155,7 @@ checkCons s defs dat (c, ty) = do
 
 getConstructors :: DataDef -> [(Name, ConsDef)]
 getConstructors dat = map go (dataCons dat) where
-  go (c, ts, ix) = (c, ConsDef c dat (unEl $ go1 ts (applySp (Call (dataName dat)) ix)))
-  go1 [] c = El c SType
-  go1 ((x, i, t):xs) c = mkType $ Pi x i t $ go1 xs c
+  go (c, ts, ix) = (c, ConsDef c dat (getConsType dat ts ix))
 
 checkProg' :: HasCallStack => Defs -> QITInfo -> Program -> IO (Defs, QITInfo)
 checkProg' defs qiti [] = do
@@ -142,7 +170,6 @@ checkProg' defs qiti [] = do
         putStrLn $ "Missing the following " ++ show (length ps) ++ " pattern(s):"
         forM_ ps $ \sp ->
           putStrLn $ " " ++ printSp sp
-
       Right () -> do
         removeCls fn
   pure (defs, qiti)
@@ -155,7 +182,7 @@ checkProg' defs qiti ((sp, d):ds) = case d of
     checkFuncCover sp defs' qiti (funcName f)
     checkProg' defs' qiti ds
   RDefData d -> do
-    (defs', qiti') <- checkData sp defs qiti d
+    (defs', qiti', _, _) <- checkData sp defs qiti d
     -- putStrLn $ showDefs defs'
     checkProg' defs' qiti' ds
   RDefApd d -> do
@@ -164,11 +191,11 @@ checkProg' defs qiti ((sp, d):ds) = case d of
   RDefMutual mb -> do
     let sigs = mutualSig mb
     let bodys = mutualBody mb
-    defs' <- insertMutualSig (defs, qiti) sigs
-    (defs'', qiti'') <- insertMutualBody defs' qiti (map snd sigs) bodys
+    (defs', headers) <- insertMutualSig (defs, qiti) sigs
+    (defs'', qiti'') <- insertMutualBody defs' qiti headers bodys
     -- Coverage Check 
     forM_ sigs $ \ (_, h) -> case h of
-      FunHeader name _ -> checkFuncCover sp defs'' qiti name
+      RFunHeader name _ -> checkFuncCover sp defs'' qiti name
       _ -> pure ()
     checkProg' defs'' qiti'' ds
   RCommand c -> checkCommand defs qiti c >> checkProg' defs qiti ds
@@ -178,17 +205,17 @@ checkCommand defs qiti c = withGlobal defs qiti $ case c of
   CmdPrint t -> do
     (inferred, _) <- E.infer (emptyCxt (initialPos "TODO")) t
     putStrLn $ "Inferred type: " ++ showTm (emptyCxt (initialPos "TODO")) (zonk inferred)
-  CmdCheck t (Just m) -> do 
+  CmdCheck t (Just m) -> do
     m' <- eval [] <$> E.inferSort (emptyCxt (initialPos "TODO")) m
     t <- E.check (emptyCxt (initialPos "TODO")) t m'
-    putStrLn $ 
+    putStrLn $
       "Checked term: " ++ showTm (emptyCxt (initialPos "TODO")) (zonk t) ++
-      " : " ++ showValFull (emptyCxt (initialPos "TODO")) (zonk $ unVEl m') ++ 
+      " : " ++ showValFull (emptyCxt (initialPos "TODO")) (zonk $ unVEl m') ++
       " : " ++ show (getVSort m')
   CmdCheck t Nothing -> do
     (inferred, ty) <- E.infer (emptyCxt (initialPos "TODO")) t
     putStrLn $ "Inferred type: " ++ showTm (emptyCxt (initialPos "TODO")) (zonk inferred) ++
-      " : " ++ showValFull (emptyCxt (initialPos "TODO")) (zonk $ unVEl ty) ++ 
+      " : " ++ showValFull (emptyCxt (initialPos "TODO")) (zonk $ unVEl ty) ++
       " : " ++ show (zonk $ getVSort ty)
   CmdFail d -> do
     putStrLn "Unsupported command."
@@ -200,7 +227,7 @@ checkApd srcpos defs qiti (RApdDef f (c:cs)) = do
   case M.lookup f defs of
     Just (DefFunc fdef) -> do
       state' <- checkApdCls srcpos defs qiti fdef c
-      checkApd srcpos (fst state') (snd state') (RApdDef f cs)
+      uncurry (checkApd srcpos) state' (RApdDef f cs)
     _ -> throwIO $ DefError (emptyCxt srcpos) $ NameNotFoundOrMismatch f
 
 -- apd (f ps) {x} {y} e = rhs
@@ -257,8 +284,12 @@ checkApdCls srcpos defs qiti f (RApdClause (R.RPat f' ps) pxye rhs)
 -- Interleaved
 ---------------
 
-addCons :: SourcePos -> (Defs, QITInfo) -> Name ->  [(Name, R.Tm)] -> IO (Defs, QITInfo)
-addCons srcpos (defs, qiti) name =
+data Header 
+  = FunHeader Name
+  | DataHeader Name Cxt Spine
+
+addCons :: Cxt -> Spine -> (Defs, QITInfo) -> Name ->  [(Name, R.Tm)] -> IO (Defs, QITInfo)
+addCons cxt param (defs, qiti) name =
   case M.lookup name defs of
     Just (DefData d) -> go (defs, qiti) d
     _ -> error "impossible"
@@ -272,22 +303,16 @@ addCons srcpos (defs, qiti) name =
       (c, t) : cs -> do
         let ?defs = defs
         let ?qitInfo = qiti
-        t' <- nf []  <$> E.inferSort (emptyCxt srcpos) t
-        cons <- checkCons srcpos defs d (c, unEl t')
+        t' <- nf (env cxt)  <$> E.inferSort cxt t
+        cons <- checkCons cxt param defs qiti d (c, unEl t')
         case cons of
           Left cons -> do
-            let d' = d {dataCons = dataCons d ++ [cons]}
+            let d' = d { dataCons = dataCons d ++ [cons] }
             go (M.insert name (DefData d') defs, qiti) d' cs
           Right eqcons -> do
-            let qiti' = insertEqCon eqcons qiti
-            let defs' = insertEqCons eqcons defs
+            let qiti' = insertEqConQ eqcons qiti
+            let defs' = insertEqConD eqcons defs
             go (defs', qiti') d cs
-
-insertCons :: Defs -> [(Name, ConsDef)] -> Defs
-insertCons = foldl (\d (n, c) -> M.insert n (DefCons c) d)
-
-insertEqCons :: EqCons -> Defs -> Defs
-insertEqCons eqc = M.insert (eqName eqc) (DefEq (eqCons2Defs eqc))
 
 addFunCls :: SourcePos -> Defs -> QITInfo -> Name -> [R.RClause] -> IO Defs
 addFunCls srcpos defs qiti name = case M.lookup name defs of {Just (DefFunc f) -> go defs f; _ -> error "impossibles"} where
@@ -299,23 +324,25 @@ addFunCls srcpos defs qiti name = case M.lookup name defs of {Just (DefFunc f) -
       go defs f' cs
 
 
-insertMutualSig :: (Defs, QITInfo) -> [(SourcePos, Header)] -> IO Defs
+insertMutualSig :: (Defs, QITInfo) -> [(SourcePos, RHeader)] -> IO (Defs, [Header])
 insertMutualSig (defs, qiti) = \case
-  [] -> pure defs
+  [] -> pure (defs, [])
   (sp, h) : rest -> case h of
-    FunHeader name ty -> withGlobal defs qiti $ do
-      checkFunc1 (emptyCxt sp) (RFuncDef name ty []) >>= \ f ->
-        insertMutualSig (insertFunc defs f, qiti) rest
-    DataHeader name isqit ty -> do
-      (defs', qiti) <- checkData sp defs qiti (RDataDef name ty [] isqit)
-      insertMutualSig (defs', qiti) rest
+    RFunHeader name ty -> withGlobal defs qiti $ do
+      f <- checkFunc1 (emptyCxt sp) (RFuncDef name ty []) 
+      (defs, h) <- insertMutualSig (insertFunc defs f, qiti) rest
+      pure (defs, FunHeader name : h)
+    RDataHeader name isqit param ty -> do
+      (defs', qiti, cxt, param) <- checkData sp defs qiti (RDataDef name param ty [] isqit)
+      (defs, h) <- insertMutualSig (defs', qiti) rest
+      pure (defs, DataHeader name cxt param : h)
 
 lookupHeader :: Cxt -> Name -> [Header] -> IO Header
 lookupHeader cxt n = \case
   [] -> throwIO $ DefError cxt $ NameNotFoundOrMismatch n
   (h:hs) -> case h of
-    FunHeader name ty | name == n -> pure h
-    DataHeader name ty isqit | name == n -> pure h
+    FunHeader  name           | name == n -> pure h
+    DataHeader name cxt param | name == n -> pure h
     _ -> lookupHeader cxt n hs
 
 insertMutualBody :: Defs -> QITInfo -> [Header] -> [(SourcePos, Body)] -> IO (Defs, QITInfo)
@@ -325,15 +352,15 @@ insertMutualBody defs qiti headers = \case
     FunBody name cls -> withGlobal defs qiti $ do
       h <- lookupHeader (emptyCxt sp) name headers
       case h of
-        FunHeader _ ty -> do
+        FunHeader _ -> do
           defs' <- addFunCls sp defs qiti name cls
           insertMutualBody defs' qiti headers rest
         _ -> throwIO $ DefError (emptyCxt sp) $ NameNotFoundOrMismatch name
     DataBody name cons -> do
       h <- lookupHeader (emptyCxt sp) name headers
       case h of
-        DataHeader _ qit ty -> do
-          (defs', qiti') <- addCons sp (defs, qiti) name cons
+        DataHeader _ cxt param -> do
+          (defs', qiti') <- addCons cxt param (defs, qiti) name cons
           insertMutualBody defs' qiti' headers rest
         _ -> throwIO $ DefError (emptyCxt sp) $ NameNotFoundOrMismatch name
 
@@ -355,17 +382,6 @@ checkFuncCover srcpos defs qiti fname = do
           putStrLn $ " " ++ printSp sp
       Left E.MeetIDKCons -> putStrLn $ "Error: cannot check exhaustiveness for function " ++ fname ++ " due to unknown existance of some constructors."
       Right () -> pure () -- putStrLn ("Function " ++ fname) >> E.reportOpnCls
-
-printSp :: Spine -> String
-printSp = \case
-  [] -> ""
-  rest :> (VCons c sp', i) -> printSp rest ++ " " ++ q i (consName c ++ printSp sp')
-  rest :> (VFunc c sp', i) -> printSp rest ++ " " ++ q i (funcName c ++ printSp sp')
-  rest :> (v, i) -> printSp rest ++ " " ++ q i "_"
-  where
-    q Impl s = "{" ++ s ++ "}"
-    q Expl s = "(" ++ s ++ ")"
-
 
 checkFuncCover' :: SourcePos -> Defs -> QITInfo -> Name -> Either E.CoverCheckingError ()
 checkFuncCover' srcpos defs qiti fname = withGlobal defs qiti $ do

@@ -11,8 +11,8 @@
 #show: slides.with(
   title: "Towards a Dependently Typed Language with Observational Equality and QIITs", // Required
   // date: "01.07.2024",
-  authors: ("Qu Zhuoyuan"),
-  title-color: nl-yellow.darken(20%),
+  authors: ("Qu Zhuoyuan . Nagoya University"),
+  title-color: nl-yellow.darken(100%),
   theme: "full",
   count: none,
   toc: false,
@@ -54,6 +54,7 @@
   show regex("\bCx\b|\bSb\b|\bTy\b|\bTm\b|\bI\b|\bℕ\b|\bℤ\b|\bType\b|\bProp\b|\bElim\b|\bMaybe\b|\bBool\b"): set text(fill: purple)
   show regex("\bf\b|\bJust\b|\bNothing\b|\babs\b|\b0\b|\b1\b"): set text(fill: blue)
   show regex("\bopen\b"): set text(fill: green)
+  show regex("\bdata\b|\bdef\b|\bfor\b"): set text(fill: color.orange)
   show regex("\bap\b"): set text(fill: color.fuchsia)
   it
 }
@@ -83,12 +84,12 @@ data ℤ : Type where
   
 ```agda
 -- Free Monoid
-data Monoid : Type where
-  1 : Monoid
-  _*_ : Monoid → Monoid → Monoid
-  idl : (x : Monoid) → 1 * x ≡ x
-  idr : (x : Monoid) → x * 1 ≡ x
-  assoc : (x y z : Monoid) → (x * y) * z ≡ x * (y * z)
+data FMonoid : Type where
+  1     : FMonoid
+  _*_   : FMonoid → FMonoid → FMonoid
+  idl   : (x : FMonoid) → 1 * x ≡ x
+  idr   : (x : FMonoid) → x * 1 ≡ x
+  assoc : (x y z : FMonoid) → (x * y) * z ≡ x * (y * z)
 ```
   
 == Background
@@ -118,7 +119,7 @@ A Quotient Inductive-Inductive Type (QIIT) is
 - a generalization of QIT where multiple types are defined simultaneously
 - an *initial algebra* of a *generalized algebraic theory* (GAT)
 
-*Example of GAT:*
+*Examples of GAT:*
 
 - Category
   - Two sorts: *Obj* and *Hom*
@@ -127,7 +128,7 @@ A Quotient Inductive-Inductive Type (QIIT) is
 
 - Type Theory
   - Four sorts: *Cx*, *Sb*, *Ty*, *Tm*
-  - Operations: context structures, identity substitutions and compositions, type formations, term constructors and eliminators etc.
+  - Operations: context structures, identity substitutions and compositions, type formations, constructors and eliminators etc.
   - Conversions as equalities
 
 == Background
@@ -155,17 +156,27 @@ data Tm : (Γ : Cx) → Ty Γ → Type where
 
 == Benefits
 
+- Only type correct terms can be constructed.
+
 - `Cx-Sb-Ty-Tm` is initial algebra of CwF.
 
 - Displayed algebras and models can be defined as functions from `Cx-Sb-Ty-Tm` to other types.
+  - e.g. ($NN$, $+$) monoid can be defined as the following function
+  ```agda
+  Monoid A  := FMonoid → A
+  [_]       : Monoid ℕ
+  [   1   ] := zero
+  [ x * y ] := [ x ] + [ y ]
+  [ idl x ] := z+x≡x 
+  ...
+  ```
 
 - We can extract algorithms from the proof of certain meta-properties 
-
 - Some meta-properties (e.g. consistency) are much easier to prove in this setting.
 
 == But
 
-- We need "Quotient Interleaved Inductive-Inductive Types" (QIIITs)
+- We need "Quotient *Interleaved* Inductive-Inductive Types" (QIIITs)
 
 ```agda
 ...
@@ -183,8 +194,8 @@ data Sb where                                                         |
 
 - Eliminator of an QIIIT is a set of functions with interleaved clauses
   - Later clauses can depend on definitional equalities introduced by earlier clauses
-- This can be solved by using Szumi Xie's trick
-  - Or we can directly implement a prover supporting QIIITs
+- This problem is not essential, it can be solved by using Szumi Xie's trick
+  - Or we can directly implement a prover supporting QIIITs (Aya)
 
 == But
 
@@ -227,7 +238,9 @@ abs : ℤ → ℕ
 abs (pos n)    := n
 abs (neg n)    := n
 abs (eqZero i) := ?
+```
 
+```agda
 boundary conditions:
 i = 0 ⊢ ? = abs (pos 0)
 i = 1 ⊢ ? = abs (neg 0) 
@@ -239,6 +252,21 @@ i = 1 ⊢ ? = abs (neg 0)
 
 Solution: Quotient Equality as Inductive Proposition
 
+#grid(columns: (3fr, 0.5fr, 4fr), gutter: 1em)[
+```agda
+data ℤ : Type where
+  pos    : ℕ → ℤ
+  neg    : ℕ → ℤ
+  eqZero : pos 0 ~ neg 0
+
+abs : ℤ → ℕ
+abs (pos n)    := n
+abs (neg n)    := n
+abs (eqZero i) := ?
+
+-- _~_ is observational equality
+```  
+][\ \ \ $""==>$][
 ```agda
 data ℤ : Type where
   pos    : ℕ → ℤ
@@ -246,14 +274,15 @@ data ℤ : Type where
 
 data _~ᴢ_ : ℤ → ℤ → Prop where
   eqZero : (pos 0) ~ᴢ (neg 0)
+  ... -- refl, sym, trans, ap  
 
-a ~{ℤ} b := a ~ᴢ b 
+a ~{ℤ} b := a ~ᴢ b
 
 abs : ℤ → ℕ
-abs (pos n)    := n
-abs (neg n)    := n
+abs (pos n) := n
+abs (neg n) := n
 ```
-
+]
 #let ap = $bold("ap")$
 and we have 
 
@@ -272,12 +301,12 @@ abs (neg n)    := n
 ```
 
 $
-  (f : A → B quad A "is a QIT" quad f "is an eliminator")
+  (f : A → B quad A "is a QIT" quad f "patten matches on" A)
   /
   (ap f : " " x ~ y → f x ~ f y )
 $
 
-Type checker found a missing clause for $ap$ !
+Type checker found a *missing clause* for $ap$ !
 
 ```agda
 ap abs eqZero := ?
@@ -287,17 +316,19 @@ ap abs eqZero := ?
 
 == How to check?
 
-- Löh. Hinze. _Open Data Types and Open Functions_
+- *Intuition:* Löh. Hinze. _Open Data Types and Open Functions_
   - An Haskell extension proposal (psudo syntax here)
     ```haskell
-    open data Expr = Num Int 
+    open data Expr = Lit Int 
     open eval :: Expr -> Int
-    eval (Num n) = n
-    -- Another module can add new constructors and clauses
+    eval (Lit n) = n
+
+    ...
+
     data Expr += Add Expr Expr
     eval (Add e1 e2) = eval e1 + eval e2
     ```
-  
+
 == How to check?
 
 - Suppose we have an open inductive type `Elim` and open functions `run` and `ap`
@@ -310,7 +341,7 @@ ap abs eqZero := ?
   
   When we define `abs`, we actually defined
   ```agda
-  data Elim += (abs : Elim ℤ ℕ)
+  data Elim A B += (abs : Elim ℤ ℕ)
   run abs (pos n) := n
   run abs (neg n) := n
   ap abs eqZero := refl
@@ -319,19 +350,66 @@ ap abs eqZero := ?
 == How to check?  
 
 For practical implementation
-- Generating missing $ap$ clauses while coverage checking, 
+- Generating *missing $ap$ clauses* while coverage checking, 
   
   e.g.
   ```agda
   abs (pos n)    := n
   abs (neg n)    := n
   ```
-  `abs` is splitting on its argument which is a QIT, so we need to generate the missing $ap$ clause for `abs`:
+  `abs` is splitting on its argument which is a QIT, so we need to generate the *missing $ap$ clause* for `abs`:
   ```agda
   ap abs (_: x ~ y) : abs x ~ abs y
   ```
 
-- User must fill all the missing $ap$ clauses before the module ends.
+- User must fill all the *missing $ap$ clauses* before the module ends.
+
+== How to check?
+
+Mutiple QITs matching can also be handled.
+
+#columns(2)[
+```agda
+data I : Type where
+  i0 : I
+  i1 : I
+  seg : i0 ~ i1
+
+```
+#colbreak()
+```agda
+def f : I → I → Bool 
+| i0 i0 := true
+| i0 i1 := true
+| i1 i0 := true
+| i1 i1 := true
+```
+]
+
+missing $ap$ clauses for `f`:
+```agda
+ap (f i0) (_: x ~ y) : f i0 x ~ f i0 y
+ap (f i1) (_: x ~ y) : f i1 x ~ f i1 y
+ap f      (_: x ~ y) : f x ~ f y
+```
+
+In OTT, we have 
+$
+f" "x ~ f" "y "  " eq.triple "  " product_(z : I) f" "x" "i ~ f" "y" "i 
+$
+
+
+== How to check?
+
+Thus 
+
+```agda
+ap (f i0) seg    = refl : f i0 i0 ~ f i0 i1
+ap (f i1) seg    = refl : f i1 i0 ~ f i1 i1
+ap f      seg i0 = refl : f i0 i0 ~ f i1 i0
+ap f      seg i1 = refl : f i0 i1 ~ f i1 i1
+```
+
 
 // == How to check?
 
@@ -378,14 +456,41 @@ For practical implementation
 
 - We are implementing a prototype of this idea.
 
+  - Done: 
+    - dependent pattern matching on QITs
+    - generating missing $ap$ clauses
+    - closing missing $ap$ clauses
+    - LLM is only used for debugging and testing in this project.
+  - Currently working on OTT conversions and universe levels etc.
+  
 - We want to reason about the soundness of this pattern matching algorithm by translating it to eliminators (as in Goguen et al. _Eliminating Dependent Pattern Matching_).
 
-- We want to use this prover to formalize the meta-theories of various type theories. including canonicity and normalization with gluing techniques.
+- We want to use this prover to formalize the meta-properties of various type theories. Including canonicity and normalization by gluing techniques.
 
 
 - Repo is here: 
-  
-  https://github.com/KonjacSource/ShiTT2/tree/ott
+  https://github.com/KonjacSource/NameTBD
+
+== Thanks!
+
+Thanks
+
+== Just in case
+
+*Lemma 6.2.5 (HoTT-Book).* If $A$ is a type together with $a  : A$ and $p : a = a$, then there is a function $f : SS^1 → A$ with 
+$
+  f("base") &:= a\
+  ap_f ("loop") &:= p.
+$
+
+In our language, we can directly define this function as follows: 
+
+```agda
+f : S1 → A
+f base := a 
+
+ap f loop := p
+```
 
 // == Other Related References
 

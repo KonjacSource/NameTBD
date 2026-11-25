@@ -1,0 +1,5 @@
+data Eq {A : Type} (x : A) : A -> Type where
+  | R : Eq x x
+
+def S : {A : Type} {x y : A} -> Eq x y -> Eq y x
+  | R = R

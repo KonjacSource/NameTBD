@@ -54,6 +54,7 @@ data RClause = RClause
 
 data RPattern = RPat Name RPatterns deriving Show
 type RPatterns = [(Either Name Icit, RPattern)]
+type RTelescope = [(Name, Icit, Tm)]
 
 type Spine = [(Tm, Either Name Icit)]
 

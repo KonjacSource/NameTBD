@@ -14,7 +14,7 @@ import Evaluation
 import Metacontext
 import Syntax
 import qualified Unification as U
-import Unification (findType)
+import Unification (findType, UnifyMode(..))
 import Value
 
 import qualified Presyntax as R
@@ -53,14 +53,14 @@ freshMetaTy cxt = do
 
 unifyCatch :: HasGlobal => Cxt -> Val -> Val -> VType -> IO ()
 unifyCatch cxt t t' a = do 
-  let ?unifyOrConv = True
+  let ?unifyMode = UnifyMode
   U.unifyCxt cxt t t' a
     `catch` \UnifyError ->
       throwIO $ Error cxt $ CantUnify (quoteCxt cxt t) (quoteCxt cxt t')
 
 unifyCatchTy :: HasGlobal => Cxt -> VType -> VType -> IO ()
 unifyCatchTy cxt t t' = do 
-  let ?unifyOrConv = True
+  let ?unifyMode = UnifyMode
   U.unifyCxtTy cxt t t'
     `catch` \UnifyError ->
       throwIO $ Error cxt $ CantUnify (quoteCxt cxt (unVEl t)) (quoteCxt cxt (unVEl t'))
@@ -138,7 +138,7 @@ check cxt t (VEl a asort) =
     (t, t_ty) <- infer cxt t
     let cxt' = bind cxt "_absurd" t_ty
     case unVEl $ force t_ty of 
-      VData d sp | not (isQIT d) && length sp == length (dataIx d) -> pure ()
+      VData d sp | not (isQIT d) && length sp == length (dataParam d) + length (dataIx d) -> pure ()
       _ -> throwIO $ Error cxt $ NotAbsurd (quoteCxt cxt (unVEl t_ty))
       
     case splitCxt cxt' (lvl cxt' - 1) of
@@ -170,7 +170,6 @@ check cxt t (VEl a asort) =
           us <- checkTele ts (env :> vt) tys
           pure $ (x', t):us
     checkTele _ _ _ = throwIO $ Error cxt $ SigmaMismatch
-
 
 inferSort :: HasGlobal => Cxt -> R.Tm -> IO Type
 inferSort cxt t = case t of 
@@ -395,7 +394,7 @@ unify ctx u v (VEl t s) = do
           unifySp ctx us vs $ evalCxt ctx (dataType d)
       | otherwise -> pure UnifFail
     (u, v, t) -> do 
-      let ?unifyOrConv = True
+      let ?unifyMode = UnifyMode
       (U.unify ctx u v (VEl t s) >> pure (UnifOk ctx))
       `catch` \ UnifyError ->
           pure UnifStuck

@@ -1,5 +1,5 @@
 
-module Pretty (prettyTm, showTm0, displayMetas, showDefs) where
+module Pretty (prettyTm, showTm0, displayMetas, showDefs, printSp) where
 
 import Control.Monad
 import Data.IORef
@@ -20,6 +20,7 @@ import Definition
       ConsDef(consName),
       Def(DefEq, DefFunc, DefData, DefCons) )
 import qualified Data.Map as M
+import Value
 
 --------------------------------------------------------------------------------
 
@@ -123,3 +124,13 @@ showDefs = unlines $ map showDef (M.toList ?defs) where
     DefData d -> "data " ++ dataName d
     DefCons c -> "constructor " ++ consName c
     DefEq eq  -> "eq " ++ eqNameDef eq
+
+printSp :: Spine -> String
+printSp = \case
+  [] -> ""
+  rest :> (VCons c sp', i) -> printSp rest ++ " " ++ q i (consName c ++ printSp sp')
+  rest :> (VFunc c sp', i) -> printSp rest ++ " " ++ q i (funcName c ++ printSp sp')
+  rest :> (v, i) -> printSp rest ++ " " ++ q i "_"
+  where
+    q Impl s = "{" ++ s ++ "}"
+    q Expl s = "(" ++ s ++ ")"
